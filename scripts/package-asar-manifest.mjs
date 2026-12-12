@@ -11,6 +11,7 @@ const entries = [
   ["src/datasets.mjs", "src/datasets.mjs", "git-blob"],
   ["src/naoku.mjs", "src/naoku.mjs", "git-blob"],
   ["src/saduck.mjs", "src/saduck.mjs", "git-blob"],
+  ["src/saduck-sync-controller.mjs", "src/saduck-sync-controller.mjs", "git-blob"],
   ["src/sync.mjs", "src/sync.mjs", "git-blob"],
   ["ui/index.html", "ui/index.html", "git-blob"],
   ["ui/app.js", "ui/app.js", "git-blob"],

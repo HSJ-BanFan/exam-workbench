@@ -19,6 +19,7 @@
   "scripts": {
     "start": "electron .",
     "selftest": "electron . --self-test",
+    "test": "node --test test/saduck-sync.test.mjs",
     "test:naoku-import": "node --test test/naoku-import.test.mjs",
     "test:release-tag": "node --test test/release-tag.test.mjs",
     "test:package-privacy": "node --test test/package-privacy.test.mjs",

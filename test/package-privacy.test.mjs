@@ -123,10 +123,10 @@ async function createArchive(plan, packageDir, mutate = () => {}) {
   await createPackage(appDir, path.join(packageDir, "resources", "app.asar"));
 }
 
-test("manifest is the sole immutable 20-entry ASAR inventory", () => {
-  assert.equal(APP_ASAR_MANIFEST.length, 20);
-  assert.equal(new Set(APP_ASAR_MANIFEST.map((entry) => entry.archivePath)).size, 20);
-  assert.equal(new Set(APP_ASAR_MANIFEST.map((entry) => entry.sourcePath)).size, 20);
+test("manifest is the sole immutable 21-entry ASAR inventory", () => {
+  assert.equal(APP_ASAR_MANIFEST.length, 21);
+  assert.equal(new Set(APP_ASAR_MANIFEST.map((entry) => entry.archivePath)).size, 21);
+  assert.equal(new Set(APP_ASAR_MANIFEST.map((entry) => entry.sourcePath)).size, 21);
   assert.ok(APP_ASAR_MANIFEST.every(Object.isFrozen));
   assert.ok(Object.isFrozen(APP_ASAR_MANIFEST));
   assert.deepEqual(APP_ASAR_MANIFEST.filter((entry) => entry.policy !== "git-blob").map((entry) => entry.archivePath), ["package.json"]);

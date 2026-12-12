@@ -92,6 +92,7 @@ SaDuck 的输出写在同一层级的 `SaDuck同步/` 目录（结构一致：�
   计时记录 / 每日打卡 / 生词锦囊 / 晨读收藏 / 申论练习记录 / 错题列表 / 行测练习记录；
   词语辨析练习组属站点内容，默认不同步；
 - 「设置」中可修改 SaDuck 输出目录；token 不进入输出目录（只存在应用会话与引导文件）。
+- 任一已选数据集失败时，同步结果会标为失败。其他成功数据集会保留，manifest 会记录各项状态。会员限制仍单独显示，不计为同步失败。
 
 已在本地实测（2026-10-10）：开发版与打包版 `--self-test` 均 PASS；`scripts/api-test.mjs` 全绿（含 SaDuck 断言）；
 输出目录通过考公库 `vault check`（0 错误 0 警告）。
@@ -219,9 +220,12 @@ Claude Code（项目根 `.mcp.json`）：
 
 ## 开发与验证
 
-本地打包只收录固定的 20 个应用文件，并从当前 HEAD 的 Git blob 创建暂存目录；缺失、修改或符号链接的清单文件会使打包失败。打包后会核对 app.asar 的完整路径集合和每个文件的内容，并按锁定的 Electron Packager 版本检查 `package.json` 清理结果。清单之外的源码、练习数据和脑库副本不会进入 app.asar。当前项目没有运行时依赖；新增依赖前必须把所需文件加入可信清单，否则打包会失败。为保护已有文件，打包不会覆盖输出目录；默认输出为 `dist/exam-workbench-win32-x64`，也可用 `npm run pack -- --out <完整输出目录>` 指定其他位置，目录名必须是 `exam-workbench-win32-x64`。
+运行 `npm test` 可执行使用合成数据的离线回归测试。
+
+本地打包只收录固定的 21 个应用文件（含 SaDuck 同步控制器），并从当前 HEAD 的 Git blob 创建暂存目录；缺失、修改或符号链接的清单文件会使打包失败。打包后会核对 app.asar 的完整路径集合和每个文件的内容，并按锁定的 Electron Packager 版本检查 `package.json` 清理结果。清单之外的源码、练习数据和脑库副本不会进入 app.asar。当前项目没有运行时依赖；新增依赖前必须把所需文件加入可信清单，否则打包会失败。为保护已有文件，打包不会覆盖输出目录；默认输出为 `dist/exam-workbench-win32-x64`，也可用 `npm run pack -- --out <完整输出目录>` 指定其他位置，目录名必须是 `exam-workbench-win32-x64`。
 
 ```powershell
+npm test
 npm start                       # 开发运行
 npm run pack                    # 打包
 npm run test:naoku-import      # 合成本地 Git 远端回归测试，不访问真实数据或网络
@@ -237,9 +241,9 @@ npx electron . --naoku-import   # 无窗口导入脑库副本并重建索引
 
 仓库自带 [`.github/workflows/build.yml`](.github/workflows/build.yml)，在 windows runner 上自动构建便携版：
 
-- **PR / push**：每次提交自动构建并上传 Windows 便携 ZIP、SHA-256 和构建说明；Actions artifact 名称含版本与短 SHA
-- **合并到 main**：自动更新预发布 [`main-latest`](https://github.com/HSJ-BanFan/exam-workbench/releases/tag/main-latest)，始终可下载最新的开发版
-- **推送 `v*` 标签**：发布正式 Release 并附带 zip（要求标签与 `package.json` 的 `version` 一致）
+- 测试通过且打包完成后，工作流会上传 Windows 便携 ZIP、SHA-256 和构建说明；Actions artifact 名称含版本与短 SHA。PR 和分支手动运行可在 Actions 运行页下载产物，且不会发布 Release
+- **推送到 `main`**：更新预发布 [`main-latest`](https://github.com/HSJ-BanFan/exam-workbench/releases/tag/main-latest)
+- **推送 `v*` 标签或在 `v*` 标签上手动运行**：发布正式 Release 并附带 zip；标签必须与 `package.json` 的 `version` 一致
 
 发正式版：改 `package.json` 的 `version` → 合并到 main → `git tag vX.Y.Z && git push origin vX.Y.Z`。
 
