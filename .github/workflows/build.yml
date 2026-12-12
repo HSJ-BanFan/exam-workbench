@@ -60,6 +60,9 @@ jobs:
       - name: Release tag validation regression
         run: npm run test:release-tag
 
+      - name: Main-latest publisher policy regression
+        run: npm run test:main-latest
+
       - name: Syntax check
         shell: pwsh
         run: |
@@ -68,6 +71,10 @@ jobs:
             node --check $f.FullName
             if ($LASTEXITCODE -ne 0) { throw "syntax error: $($f.FullName)" }
           }
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'src/git-command-win.ps1'), [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors) { throw ($parseErrors | Out-String) }
 
       - name: Package and verify private-file exclusions (win32-x64 portable)
         run: npm run pack
@@ -128,9 +135,20 @@ jobs:
       startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: windows-latest
+    concurrency:
+      group: publish-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
       - name: Download build artifact
         uses: actions/download-artifact@v7
         with:
@@ -171,10 +189,4 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $asset = "dist/exam-workbench-main-win32-x64.zip"
-          gh release view main-latest --repo $env:GITHUB_REPOSITORY *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create main-latest --repo $env:GITHUB_REPOSITORY --prerelease --title "开发版（main 最新构建）" --notes "main 分支每次合并后自动构建；资产随最新提交覆盖更新。正式版本见 v* 标签的 Release。"
-          }
-          gh release upload main-latest $asset --repo $env:GITHUB_REPOSITORY --clobber
+        run: node scripts/publish-main-latest.mjs

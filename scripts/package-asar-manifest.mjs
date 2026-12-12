@@ -10,6 +10,8 @@ const entries = [
   ["src/fenbi-api.mjs", "src/fenbi-api.mjs", "git-blob"],
   ["src/datasets.mjs", "src/datasets.mjs", "git-blob"],
   ["src/naoku.mjs", "src/naoku.mjs", "git-blob"],
+  ["src/git-command.mjs", "src/git-command.mjs", "git-blob"],
+  ["src/git-command-win.ps1", "src/git-command-win.ps1", "git-blob"],
   ["src/saduck.mjs", "src/saduck.mjs", "git-blob"],
   ["src/saduck-sync-controller.mjs", "src/saduck-sync-controller.mjs", "git-blob"],
   ["src/sync.mjs", "src/sync.mjs", "git-blob"],

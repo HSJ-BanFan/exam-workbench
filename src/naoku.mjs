@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { runGitCommand } from "./git-command.mjs";
 
 export const DEFAULT_REPO = "https://github.com/ERRRC/kaogongzhentizhengliu.git";
 
@@ -26,9 +26,9 @@ function toPosix(p) {
 
 // ---------------------------------------------------------------- git
 
-function git(args, { cwd, allowFail = false } = {}) {
+function git(args, { cwd, allowFail = false, timeoutMs = 15000, env = {} } = {}) {
   try {
-    const output = execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+    const output = runGitCommand(args, { cwd, timeoutMs, env }).toString("utf8");
     return output.includes("\0") ? output : output.trim();
   } catch (error) {
     if (allowFail) return null;
@@ -131,13 +131,26 @@ export async function importVault({ dir, repo = DEFAULT_REPO, log = logNothing, 
     }
     log("未发现脑库副本，开始稀疏克隆（排除 90-图片，不下载配图）…");
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    runGit(["clone", "--depth", "1", "--filter=blob:none", "--sparse", repo, target]);
-    runGit(["sparse-checkout", "set", "--no-cone", ...SPARSE_PATTERNS], { cwd: target });
+    // Publish only a fully configured clone. A crash leaves the caller's target untouched;
+    // the next import can retry, without treating an incomplete clone as a user checkout.
+    const stage = fs.mkdtempSync(path.join(path.dirname(target), ".naoku-clone-"));
+    const stagedVault = path.join(stage, "vault");
+    try {
+      runGit(["clone", "--depth", "1", "--filter=blob:none", "--sparse", repo, stagedVault], { timeoutMs: 60000 });
+      runGit(["sparse-checkout", "set", "--no-cone", ...SPARSE_PATTERNS], { cwd: stagedVault });
+      // rmdir never deletes content: a concurrently populated destination is preserved.
+      if (fs.existsSync(target)) fs.rmdirSync(target);
+      fs.renameSync(stagedVault, target);
+    } finally {
+      fs.rmSync(stage, { recursive: true, force: true });
+    }
   } else {
     const originUrls = git(["remote", "get-url", "--all", "origin"], { cwd: target, allowFail: true })
       ?.split(/\r?\n/)
       .filter(Boolean) ?? [];
-    if (!originUrls.length || originUrls.some((url) => url !== repo)) {
+    // --get-url applies Git's longest-prefix insteadOf rules without contacting a remote.
+    const configuredUrl = git(["ls-remote", "--get-url", "--", repo], { cwd: target });
+    if (!originUrls.length || originUrls.some((url) => url !== configuredUrl)) {
       throw new Error("脑库副本的 origin 与配置的脑库源不一致，为保护本地内容已取消更新。请检查 naokuDir 与 repo 配置后重试。");
     }
     rejectHiddenIndexChanges({ cwd: target });
@@ -161,13 +174,22 @@ export async function importVault({ dir, repo = DEFAULT_REPO, log = logNothing, 
     }
     try {
       log("脑库副本已存在，拉取远端最新并复核 sparse 规则与本地内容…");
-      runGit(["fetch", "--depth", "1", "--no-tags", repo, fetchRefspec], { cwd: target });
+      const fetchDeadline = Date.now() + 60000;
+      const fetch = (depthOption) => {
+        const remaining = fetchDeadline - Date.now();
+        if (remaining <= 0) throw new Error("脑库更新已达到 60 秒历史获取预算；请检查远端历史后重试。");
+        runGit(["fetch", ...depthOption, "--filter=blob:none", "--no-tags", repo, fetchRefspec], { cwd: target, timeoutMs: Math.min(15000, remaining) });
+      };
+      fetch(["--depth", "1"]);
       let fetched = git(["rev-parse", fetchRef], { cwd: target });
       let refreshedBase = git(["merge-base", head, fetched], { cwd: target, allowFail: true });
       const isShallow = git(["rev-parse", "--is-shallow-repository"], { cwd: target }) === "true";
       let historyCount = Number(git(["rev-list", "--count", fetched], { cwd: target }));
-      for (let depth = 1; isShallow && head !== fetched && refreshedBase !== head; depth *= 4) {
-        runGit(["fetch", "--deepen=" + depth, "--no-tags", repo, fetchRefspec], { cwd: target });
+      let remainingDepth = 64;
+      for (let depth = 1; remainingDepth > 0 && isShallow && head !== fetched && refreshedBase !== head; depth *= 4) {
+        const increment = Math.min(depth, remainingDepth);
+        fetch(["--deepen=" + increment]);
+        remainingDepth -= increment;
         fetched = git(["rev-parse", fetchRef], { cwd: target });
         refreshedBase = git(["merge-base", head, fetched], { cwd: target, allowFail: true });
         if (refreshedBase === head) break;
@@ -176,7 +198,7 @@ export async function importVault({ dir, repo = DEFAULT_REPO, log = logNothing, 
         historyCount = nextHistoryCount;
       }
       if (head !== fetched && refreshedBase !== head) {
-        throw new Error("脑库副本当前版本与待更新远端版本不是快进关系，为保护本地提交已取消更新。请先备份或检查该副本后重试。");
+        throw new Error("脑库副本当前版本与待更新远端版本不是快进关系，或在 64 层历史加深预算内未找到祖先；为保护本地提交已取消更新。请先备份并检查远端历史；较长的合法历史可手动获取后重试。");
       }
       const dirtyAfterFetch = git(["status", "--porcelain", "--untracked-files=all"], { cwd: target });
       let dirtyIndexAfterFetch = false;
@@ -328,6 +350,45 @@ function listMarkdownFiles(root) {
   return files;
 }
 
+function readCommittedMarkdown(root, commit) {
+  const env = { GIT_NO_LAZY_FETCH: "1" };
+  // Listing sizes before filtering would lazily fetch excluded images in partial clones.
+  const listing = git(["ls-tree", "-r", "-z", commit], { cwd: root, env });
+  const files = listing.split("\0").filter(Boolean).flatMap(entry => {
+    const match = entry.match(/^(\d+) blob ([a-f0-9]+)\t([\s\S]+)$/);
+    if (!match) return [];
+    const [, mode, blob, relPath] = match;
+    if (mode === "120000" || !relPath.endsWith(".md") || relPath.split("/").some(segment => SKIP_DIRS.has(segment))) return [];
+    return [{ relPath, blob }];
+  });
+  if (!files.length) return files;
+  const input = files.map(file => file.blob + "\n").join("");
+  const sizes = runGitCommand(["cat-file", "--batch-check"], { cwd: root, input, env }).toString("utf8").trim().split("\n");
+  for (let i = 0; i < files.length; i++) {
+    const match = sizes[i]?.match(/^([a-f0-9]+) blob (\d+)$/);
+    if (!match || match[1] !== files[i].blob) throw new Error("脑库提交的本地 Git 对象缺失；索引不会联网获取，请先导入后重试。");
+    files[i].size = Number(match[2]);
+  }
+  const payloadSize = files.reduce((sum, file) => sum + file.size, 0);
+  if (payloadSize > 128 * 1024 * 1024 || files.some(file => file.size > 8 * 1024 * 1024)) {
+    throw new Error("脑库提交的 Markdown 快照超过索引读取预算（总计 128MB / 单篇 8MB），未写入索引。");
+  }
+  const output = runGitCommand(["cat-file", "--batch"], {
+    cwd: root, input, env, timeoutMs: 30000, maxBuffer: 160 * 1024 * 1024,
+  });
+  let offset = 0;
+  for (const file of files) {
+    const newline = output.indexOf(10, offset);
+    const header = output.subarray(offset, newline).toString("utf8");
+    if (newline < offset || header !== `${file.blob} blob ${file.size}`) throw new Error("脑库 Git 快照读取不完整，未写入索引。");
+    offset = newline + 1;
+    if (output[offset + file.size] !== 10) throw new Error("脑库 Git 快照内容不完整，未写入索引。");
+    file.content = output.subarray(offset, offset + file.size).toString("utf8");
+    offset += file.size + 1;
+  }
+  return files;
+}
+
 // ---------------------------------------------------------------- 建索引
 
 export async function buildIndex({ vaultDir, log = logNothing }) {
@@ -340,12 +401,17 @@ export async function buildIndex({ vaultDir, log = logNothing }) {
   const 真题 = [];
   const 考点 = [];
   const 材料 = [];
-  const files = listMarkdownFiles(root);
+  // Capture one commit before reading any notes. External refreshes/commits can change
+  // HEAD or the worktree during cat-file; immutable blob IDs still describe this commit.
+  const snapshotCommit = isClone(root) ? git(["rev-parse", "HEAD"], { cwd: root, env: { GIT_NO_LAZY_FETCH: "1" } }) : null;
+  const files = snapshotCommit ? readCommittedMarkdown(root, snapshotCommit) : listMarkdownFiles(root).map(file => ({
+    relPath: toPosix(path.relative(root, file)), content: fs.readFileSync(file, "utf8"),
+  }));
   let skipped = 0;
 
   for (const file of files) {
-    const relPath = toPosix(path.relative(root, file));
-    const parsed = parseFrontmatter(fs.readFileSync(file, "utf8"));
+    const { relPath, content } = file;
+    const parsed = parseFrontmatter(content);
     if (!parsed) {
       skipped++;
       continue;
@@ -355,8 +421,8 @@ export async function buildIndex({ vaultDir, log = logNothing }) {
     const type = String(data.类型 ?? "");
     const segments = relPath.split("/");
     if (type === TYPES.真题 && segments[0] === "10-真题") {
-      const qid = String(data.qid ?? leadingNumber(path.basename(file)) ?? "");
-      const base = path.basename(file, ".md");
+      const qid = String(data.qid ?? leadingNumber(path.posix.basename(relPath)) ?? "");
+      const base = path.posix.basename(relPath, ".md");
       const 考点路径 = wikilinkTargets(body, "20-考点/")[0] ?? "";
       const 材料链接 = wikilinkTargets(body, "15-材料/")[0] ?? "";
       const 相关题 = [];
@@ -385,7 +451,7 @@ export async function buildIndex({ vaultDir, log = logNothing }) {
         // 路径里的模块/大类才是层级，frontmatter 的「模块」字段等于大类名。
         模块: segments[1] ?? "",
         大类: segments[2] ?? "",
-        考点: String(data.考点 ?? path.basename(file, ".md")),
+        考点: String(data.考点 ?? path.posix.basename(relPath, ".md")),
         题数: Number(data.题数) || 0,
         地区数: Number(data.地区数) || 0,
         母题: firstBullet(body, "核心立场"),
@@ -395,7 +461,7 @@ export async function buildIndex({ vaultDir, log = logNothing }) {
       continue;
     }
     if (type === TYPES.材料 && segments[0] === "15-材料") {
-      const mid = String(data.mid ?? leadingNumber(path.basename(file)) ?? "");
+      const mid = String(data.mid ?? leadingNumber(path.posix.basename(relPath)) ?? "");
       材料.push({
         mid,
         模块: segments[1] ?? "",
@@ -460,7 +526,7 @@ export async function buildIndex({ vaultDir, log = logNothing }) {
     },
     模块列表: modules,
     // 目录不在仓库里时不要借用外层仓库的 HEAD 冒充脑库版本。
-    vault: { dir: root, commit: isClone(root) ? git(["rev-parse", "HEAD"], { cwd: root, allowFail: true }) : null },
+    vault: { dir: root, commit: snapshotCommit },
     scannedAt: startedAt,
   };
   log(
@@ -475,8 +541,11 @@ export function writeIndex({ outDir, index, manifest = {} }) {
   if (!outDir) throw new Error("outDir 必填");
   if (!index?.真题) throw new Error("index 必填（先调用 buildIndex）");
   fs.mkdirSync(outDir, { recursive: true });
+  const generation = "snapshot-" + randomUUID();
+  const generationDir = path.join(outDir, generation);
+  fs.mkdirSync(generationDir);
   const writeJson = (name, data) => {
-    fs.writeFileSync(path.join(outDir, name), JSON.stringify(data, null, 2), "utf8");
+    fs.writeFileSync(path.join(generationDir, name), JSON.stringify(data, null, 2), "utf8");
   };
   writeJson("真题.json", index.真题);
   writeJson("考点.json", index.考点);
@@ -486,24 +555,34 @@ export function writeIndex({ outDir, index, manifest = {} }) {
   const finalManifest = {
     app: "exam-workbench",
     type: "naoku-index",
-    schema: 1,
     generatedAt,
     generatedAtText: new Date(generatedAt).toISOString(),
     counts: index.counts,
     模块列表: index.模块列表 ?? [],
     vault: index.vault ?? {},
     warnings: index.warnings ?? [],
-    files: [
-      "脑库索引/真题.json",
-      "脑库索引/考点.json",
-      "脑库索引/材料.json",
-      "脑库索引/manifest.json",
-      "脑库索引/README.md",
-    ],
     ...manifest,
+    schema: 2,
+    generation,
+    files: [
+      `脑库索引/${generation}/真题.json`,
+      `脑库索引/${generation}/考点.json`,
+      `脑库索引/${generation}/材料.json`,
+      "脑库索引/manifest.json",
+      `脑库索引/${generation}/README.md`,
+    ],
   };
   writeJson("manifest.json", finalManifest);
-  fs.writeFileSync(path.join(outDir, "README.md"), renderIndexReadme(finalManifest), "utf8");
+  fs.writeFileSync(path.join(generationDir, "README.md"), renderIndexReadme(finalManifest), "utf8");
+  // Readers capture this one pointer, then read immutable files from that generation.
+  // Keep prior generations for in-flight readers; never rewrite their files in place.
+  const pointer = path.join(outDir, ".manifest-" + randomUUID() + ".tmp");
+  try {
+    fs.writeFileSync(pointer, JSON.stringify(finalManifest, null, 2), "utf8");
+    fs.renameSync(pointer, path.join(outDir, "manifest.json"));
+  } finally {
+    fs.rmSync(pointer, { force: true });
+  }
   return finalManifest;
 }
 

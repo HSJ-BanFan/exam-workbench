@@ -272,14 +272,15 @@ check("writeIndex 落盘四文件与 README", (_index, vaultDir) => {
     manifest: { vault: index.vault, 许可: "CC BY-NC 4.0" },
   });
   for (const name of ["真题.json", "考点.json", "材料.json", "manifest.json", "README.md"]) {
-    assert.ok(fs.existsSync(path.join(OUT_DIR, name)), `应写出 ${name}`);
+    assert.ok(fs.existsSync(path.join(OUT_DIR, manifest.generation, name)), `应写出 ${name}`);
   }
   assert.equal(manifest.counts.真题, 3, "manifest 计数来自索引");
   assert.equal(manifest.vault.dir, vaultDir, "manifest 记录 vault 路径");
-  const written = JSON.parse(fs.readFileSync(path.join(OUT_DIR, "真题.json"), "utf8"));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(OUT_DIR, "manifest.json"), "utf8")).generation, manifest.generation);
+  const written = JSON.parse(fs.readFileSync(path.join(OUT_DIR, manifest.generation, "真题.json"), "utf8"));
   assert.equal(written.length, 3, "真题.json 是 JSON 数组");
   assert.ok(
-    fs.readFileSync(path.join(OUT_DIR, "README.md"), "utf8").includes("CC BY-NC 4.0"),
+    fs.readFileSync(path.join(OUT_DIR, manifest.generation, "README.md"), "utf8").includes("CC BY-NC 4.0"),
     "README 含许可说明"
   );
 });

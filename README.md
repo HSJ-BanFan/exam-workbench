@@ -222,13 +222,14 @@ Claude Code（项目根 `.mcp.json`）：
 
 运行 `npm test` 可执行使用合成数据的离线回归测试。
 
-本地打包只收录固定的 21 个应用文件（含 SaDuck 同步控制器），并从当前 HEAD 的 Git blob 创建暂存目录；缺失、修改或符号链接的清单文件会使打包失败。打包后会核对 app.asar 的完整路径集合和每个文件的内容，并按锁定的 Electron Packager 版本检查 `package.json` 清理结果。清单之外的源码、练习数据和脑库副本不会进入 app.asar。当前项目没有运行时依赖；新增依赖前必须把所需文件加入可信清单，否则打包会失败。为保护已有文件，打包不会覆盖输出目录；默认输出为 `dist/exam-workbench-win32-x64`，也可用 `npm run pack -- --out <完整输出目录>` 指定其他位置，目录名必须是 `exam-workbench-win32-x64`。
+本地打包只收录固定的 23 个应用文件（含 SaDuck 同步控制器与受控 Git 运行器），并从当前 HEAD 的 Git blob 创建暂存目录；缺失、修改或符号链接的清单文件会使打包失败。打包后会核对 app.asar 的完整路径集合和每个文件的内容，并按锁定的 Electron Packager 版本检查 `package.json` 清理结果。清单之外的源码、练习数据和脑库副本不会进入 app.asar。当前项目没有运行时依赖；新增依赖前必须把所需文件加入可信清单，否则打包会失败。为保护已有文件，打包不会覆盖输出目录；默认输出为 `dist/exam-workbench-win32-x64`，也可用 `npm run pack -- --out <完整输出目录>` 指定其他位置，目录名必须是 `exam-workbench-win32-x64`。
 
 ```powershell
 npm test
 npm start                       # 开发运行
 npm run pack                    # 打包
 npm run test:naoku-import      # 合成本地 Git 远端回归测试，不访问真实数据或网络
+npm run test:main-latest       # 离线验证发布串行化与过期提交拒绝，不调用发布接口
 node scripts/dev-sync-test.mjs  # 不用 UI 直接跑同步引擎（SESSION_PATH 指向会话文件）
 node scripts/api-test.mjs       # 启动应用并自动化测试 HTTP 接口（含 /api/agent 与 MCP 冒烟）
 node scripts/naoku-test.mjs     # 脑库索引自测（合成 fixture；带 NAOKU_VAULT=<路径> 时对真实副本再跑一遍）
@@ -246,6 +247,10 @@ npx electron . --naoku-import   # 无窗口导入脑库副本并重建索引
 - **推送 `v*` 标签或在 `v*` 标签上手动运行**：发布正式 Release 并附带 zip；标签必须与 `package.json` 的 `version` 一致
 
 发正式版：改 `package.json` 的 `version` → 合并到 main → `git tag vX.Y.Z && git push origin vX.Y.Z`。
+
+同仓同 ref 的发布任务串行执行；更新 `main-latest` 前逐次核对当前 main 的完整 SHA，过期任务不会创建或覆盖资产。PR 与分支手动运行仍只构建，不发布。
+
+脑库 Git 副本的索引使用捕获提交的 Git blob，不包含未提交笔记；根 `脑库索引/manifest.json` 的 schema 2 `generation` / `files` 指向一个完整 snapshot 目录。旧版本保留供已开始的读取使用，目前不自动清理；非 Git 目录仍读取目录笔记。
 
 ## 隐私与合规（重要）
 
