@@ -20,7 +20,11 @@
     "start": "electron .",
     "selftest": "electron . --self-test",
     "test": "node --test test/saduck-sync.test.mjs",
-    "pack": "electron-packager . exam-workbench --platform=win32 --arch=x64 --out=dist --overwrite --prune=true --ignore=dist --ignore=.selftest"
+    "test:naoku-import": "node --test test/naoku-import.test.mjs test/naoku-review.test.mjs test/git-command.test.mjs",
+    "test:main-latest": "node --test test/main-latest.test.mjs",
+    "test:release-tag": "node --test test/release-tag.test.mjs",
+    "test:package-privacy": "node --test test/package-privacy.test.mjs",
+    "pack": "node scripts/pack.mjs"
   },
   "engines": {
     "node": ">=22.12"

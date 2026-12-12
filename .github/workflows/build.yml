@@ -33,6 +33,9 @@ jobs:
     needs: test
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      release_tag: ${{ steps.validate_release_tag.outputs.release_tag }}
+      artifact_name: ${{ steps.zip.outputs.artifact_name }}
     permissions:
       contents: read
     steps:
@@ -48,6 +51,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Naoku import regression
+        run: npm run test:naoku-import
+
+      - name: Package privacy regression
+        run: npm run test:package-privacy
+
+      - name: Release tag validation regression
+        run: npm run test:release-tag
+
+      - name: Main-latest publisher policy regression
+        run: npm run test:main-latest
+
       - name: Syntax check
         shell: pwsh
         run: |
@@ -56,30 +71,62 @@ jobs:
             node --check $f.FullName
             if ($LASTEXITCODE -ne 0) { throw "syntax error: $($f.FullName)" }
           }
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'src/git-command-win.ps1'), [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors) { throw ($parseErrors | Out-String) }
 
-      - name: Package (win32-x64 portable)
+      - name: Package and verify private-file exclusions (win32-x64 portable)
         run: npm run pack
 
-      - name: Zip
+      - name: Zip and write build metadata
+        id: zip
         shell: pwsh
-        run: Compress-Archive -Path dist/exam-workbench-win32-x64 -DestinationPath dist/exam-workbench-win32-x64.zip
+        env:
+          BUILD_NOTE: ${{ github.event.pull_request.title }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $fullSha = $env:GITHUB_SHA
+          $shortSha = $fullSha.Substring(0, 7)
+          $zipName = "exam-workbench-$version-$shortSha-win32-x64.zip"
+          $zipPath = Join-Path dist $zipName
+          Compress-Archive -Path dist/exam-workbench-win32-x64 -DestinationPath $zipPath -CompressionLevel Optimal
+          Copy-Item $zipPath dist/exam-workbench-win32-x64.zip
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "${zipPath}.sha256" -Encoding ascii -Value "$hash  $zipName"
+          $note = $env:BUILD_NOTE -replace '[\r\n]+', ' '
+          if ([string]::IsNullOrWhiteSpace($note)) { $note = (git log -1 --format=%s) }
+          $buildNotes = @"
+          # Windows portable build
+
+          - Version: $version
+          - Commit: $fullSha
+          - SHA-256: $hash
+
+          ## Changes
+
+          $note
+          "@
+          Set-Content -LiteralPath (Join-Path dist 'BUILD-NOTES.md') -Encoding utf8 -Value $buildNotes
+          "artifact_name=exam-workbench-win32-x64-$version-$shortSha" >> $env:GITHUB_OUTPUT
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: exam-workbench-win32-x64-${{ github.sha }}
-          path: dist/exam-workbench-win32-x64.zip
+          name: ${{ steps.zip.outputs.artifact_name }}
+          path: |
+            dist/exam-workbench-win32-x64.zip
+            dist/exam-workbench-*-win32-x64.zip
+            dist/exam-workbench-*-win32-x64.zip.sha256
+            dist/BUILD-NOTES.md
           if-no-files-found: error
 
       - name: Check tag matches package.json version
+        id: validate_release_tag
         if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $tagVersion = "${{ github.ref_name }}".TrimStart("v")
-          $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($pkgVersion -ne $tagVersion) {
-            throw "package.json version $pkgVersion does not match tag ${{ github.ref_name }}"
-          }
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/validate-release-tag.mjs
 
   publish:
     if: >-
@@ -88,6 +135,9 @@ jobs:
       startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: windows-latest
+    concurrency:
+      group: publish-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -95,32 +145,48 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
       - name: Download build artifact
         uses: actions/download-artifact@v7
         with:
-          name: exam-workbench-win32-x64-${{ github.sha }}
+          name: ${{ needs.build.outputs.artifact_name }}
           path: dist
+
+      - name: Prepare release asset (v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) { throw "Validated release tag output is missing." }
+          $asset = "dist/exam-workbench-$tag-win32-x64.zip"
+          Copy-Item dist/exam-workbench-win32-x64.zip $asset
 
       - name: Publish release (v* tag)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
         run: |
-          $asset = "dist/exam-workbench-${{ github.ref_name }}-win32-x64.zip"
+          $tag = $env:RELEASE_TAG
+          $asset = "dist/exam-workbench-$tag-win32-x64.zip"
+          gh release create $tag $asset --repo $env:GITHUB_REPOSITORY --title $tag --generate-notes
+
+      - name: Prepare main-latest asset (push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $asset = "dist/exam-workbench-main-win32-x64.zip"
           Copy-Item dist/exam-workbench-win32-x64.zip $asset
-          gh release create "${{ github.ref_name }}" $asset --title "${{ github.ref_name }}" --generate-notes
 
       - name: Update main-latest pre-release (push to main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $asset = "dist/exam-workbench-main-win32-x64.zip"
-          Copy-Item dist/exam-workbench-win32-x64.zip $asset
-          gh release view main-latest *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create main-latest --prerelease --title "开发版（main 最新构建）" --notes "main 分支每次合并后自动构建；资产随最新提交覆盖更新。正式版本见 v* 标签的 Release。"
-          }
-          gh release upload main-latest $asset --clobber
+        run: node scripts/publish-main-latest.mjs

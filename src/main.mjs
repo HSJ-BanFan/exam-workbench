@@ -188,14 +188,21 @@ let naokuCache = null;
 
 function loadNaokuIndex() {
   const dir = naokuIndexDir();
+  const manifest = readNaokuManifest();
+  const generation = manifest?.generation;
+  if ((manifest?.schema === 2 || generation !== undefined) && (manifest.schema !== 2 || !/^snapshot-[a-f0-9-]{36}$/.test(generation ?? ""))) {
+    throw new Error("脑库索引版本指针无效，请重新生成索引。");
+  }
+  const dataDir = generation ? path.join(dir, generation) : dir;
+  if (generation && fs.lstatSync(dataDir).isSymbolicLink()) throw new Error("脑库索引版本目录不能是符号链接。");
   const parts = { 真题: "真题.json", 考点: "考点.json", 材料: "材料.json" };
-  const paths = Object.values(parts).map((f) => path.join(dir, f));
+  const paths = Object.values(parts).map((f) => path.join(dataDir, f));
   if (!paths.every((p) => fs.existsSync(p))) return null;
-  const stamp = Math.max(...paths.map((p) => fs.statSync(p).mtimeMs));
+  const stamp = generation ?? Math.max(...paths.map((p) => fs.statSync(p).mtimeMs));
   if (naokuCache?.stamp === stamp) return naokuCache.index;
   const index = {};
   for (const [key, file] of Object.entries(parts)) {
-    index[key] = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+    index[key] = JSON.parse(fs.readFileSync(path.join(dataDir, file), "utf8"));
   }
   naokuCache = { stamp, index };
   return index;

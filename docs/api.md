@@ -138,8 +138,15 @@ SaDuck 页面可用且会话校验通过时，空选择会写入空 manifest 和
 
 ### `POST /api/naoku/import` / `POST /api/naoku/index`
 
-`import` 幂等：目录无 `.git` 时按 `--depth 1 --filter=blob:none --sparse` 克隆，已存在时
-`fetch --depth 1` + 重放 sparse 规则 + `reset --hard FETCH_HEAD`（不递归删除任何目录）。
+`import` 幂等：目录无 `.git` 时按 `--depth 1 --filter=blob:none --sparse` 在独立暂存目录克隆，设置 sparse 规则后才移动到目标目录。设置失败不留下半成品目标；进程中断后可重新导入，可能留下未启用的暂存目录。已有的非空目标目录不会被覆盖。已存在的副本会先检查
+`git status --porcelain --untracked-files=all`、索引保护标记和提交关系；有未提交改动、本地提交分叉，或被忽略的本地文件与远端路径冲突时请求失败并保留本地内容。落后于已跟踪远端的干净副本可以继续更新。
+副本须保持工作台默认 sparse 规则（`/*` 与 `!/90-图片/`）；自定义规则会被拒绝，以免改写用户的索引或文件布局。通过检查后，程序先把最新提交取到临时引用，再以 compare-and-swap 更新跟踪引用；复核本地 HEAD 与跟踪引用后才运行 `git merge --ff-only`。Git 原生引用更新也会拒绝过期的旧 HEAD；如果复核或快进失败，程序会尽力恢复跟踪引用，并保留并发产生的外部引用更新。配置源与 origin 都按 Git 的 `url.*.insteadOf` 规则展开后比较，仍拒绝额外的异源 origin URL。
+
+历史获取最多加深 64 层，总获取预算 60 秒，每次 fetch 的 Git 运行预算 15 秒，并请求 `blob:none` 过滤；另有运行器启动与最长 5 秒清理时间。Windows 用 Job Object 持有整个 Git/传输进程树，Git 提前失败或超时后也会结束其子进程。预算内无法确认快进时返回错误并保留本地提交；合法但较长的历史可先手动 fetch 再重试。
+
+Git 副本的 `index` 固定读取开始时的提交及其 Git blob，不读取正在更新的工作区，也不包含未提交/未跟踪笔记。索引禁用 Git 懒加载；缺失本地对象时请求失败，不联网下载笔记或排除图片。非 Git 目录仍读取目录中的笔记。Git 快照读取限制为总计 128MB、单篇 8MB；超限或读取失败时不发布索引。
+
+索引 manifest 使用 schema 2：`generation` 指向一个 `snapshot-<UUID>` 目录，三个 JSON 与 README 都在该目录。先写完全部文件，再原子替换根目录的 `manifest.json`；读取者先读取 manifest，再按 `files` 读取同一版本。并发写入或写入进程崩溃不会发布半个版本。旧版本保留供已开始的读取使用，目前不自动清理；旧 schema 1 索引仍可读取。
 
 ```json
 { "ok": true, "dir": "D:\\Documents\\fenbi-sync\\考公脑库", "repo": "https://github.com/ERRRC/kaogongzhentizhengliu.git", "commit": "84ab93d4b6…", "cloned": false }
